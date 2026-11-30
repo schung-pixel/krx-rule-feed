@@ -1,0 +1,133 @@
+"""KRX 법무포털 첫 화면의 「최근개정 규정」과 「규정 제·개정예고」 목록을 수집해 data/krx_rules.json에 누적한다.
+
+- 표준 라이브러리만 사용한다.
+- 새 항목이나 날짜가 바뀐 항목만 상세 화면을 연다(사이트 부담 최소화, 요청 사이 2초 간격).
+- 내용이 바뀌었을 때만 krx_rules.json을 다시 쓰고, 확인 시각은 data/status.json에 남긴다.
+"""
+import html
+import http.cookiejar
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+BASE = "https://rule.krx.co.kr"
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data" / "krx_rules.json"
+STATUS = ROOT / "data" / "status.json"
+KST = timezone(timedelta(hours=9))
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+
+def fetch(path, data=None):
+    url = BASE + path
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, headers={"User-Agent": UA, "Referer": BASE + "/out/index.do"})
+    with opener.open(req, timeout=30) as r:
+        return r.read().decode("utf-8", errors="replace")
+
+
+def text_of(fragment):
+    s = re.sub(r"(?is)<(script|style).*?</\1>", "", fragment)
+    s = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</div>", "\n", s)
+    s = html.unescape(re.sub(r"<[^>]+>", "", s)).replace("﻿", "").replace("\xa0", " ")
+    lines = [re.sub(r"[ \t]+", " ", l).strip() for l in s.splitlines()]
+    return "\n".join(l for l in lines if l)
+
+
+def norm_date(s):
+    m = re.search(r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})", s or "")
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else ""
+
+
+def market_of(title):
+    for key, name in (("코스닥", "코스닥"), ("유가증권", "유가증권"), ("코넥스", "코넥스"), ("파생상품", "파생상품"), ("금시장", "금시장")):
+        if key in title:
+            return name
+    return "공통"
+
+
+def parse_index(page):
+    csrf = re.search(r'name:"_csrf", value:"([^"]+)"', page)
+    recent = [
+        {"kind": "recent", "id": bid, "title": html.unescape(t).strip(), "date": norm_date(d)}
+        for bid, t, d in re.findall(r"goView\('(\d+)','[YN]'\)\">([^<]+)</p><span>([^<]+)</span>", page)
+    ]
+    notice = [
+        {"kind": "notice", "id": bid, "menu": menu, "title": html.unescape(t).strip(), "date": norm_date(d)}
+        for bid, menu, t, d in re.findall(r"goViewpds\('(\d+)','(\d+)'\)\">([^<]+)</p><span>([^<]+)</span>", page)
+    ]
+    return (csrf.group(1) if csrf else ""), recent, notice
+
+
+def notice_detail(item, csrf):
+    page = fetch("/out/pds/pdsViewPop.do", {"BBSID": item["id"], "Menuid": item.get("menu", "10000016"), "_csrf": csrf})
+    m = re.search(r"<th>내용</th>\s*<td>(.*?)</td>", page, re.S)
+    body = text_of(m.group(1)) if m else ""
+    body = re.sub(r"※\s*자세한 내용은 첨부파일을 참고하시기 바랍니다\.?", "", body).strip()
+    due = re.search(r"제출\s*기한\)?\s*[:：]?\s*([0-9]{4}\.\s*[0-9]{1,2}\.\s*[0-9]{1,2})", body)
+    files = [html.unescape(f) for f in re.findall(r"downFile\('([^']+)','[^']+','BBS'\)", page)]
+    points = [re.sub(r"^ㅇ\s*", "", l) for l in body.splitlines() if l.startswith("ㅇ") and not re.search(r"제출\s*기한|제출\s*방식|담당\s*부서|문의|의견\s*제출", l)]
+    return {"body": body, "points": points, "due": norm_date(due.group(1)) if due else "", "files": files}
+
+
+def recent_detail(item, csrf):
+    page = fetch("/out/regulation/regulationViewPop.do", {"bookid": item["id"], "noformyn": "N", "_csrf": csrf})
+    hist = []
+    for kind, d, no in re.findall(r"(?:제\d+차\s*)?(일부개정|전부개정|개정|제정)\s*(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.)\s*[^<\d]*?(제\s*\d+\s*호)", page):
+        entry = {"type": kind, "date": norm_date(d), "no": re.sub(r"\s+", "", no)}
+        if entry not in hist:
+            hist.append(entry)
+        if len(hist) >= 5:
+            break
+    return {"history": hist}
+
+
+def main():
+    now = datetime.now(KST).isoformat(timespec="seconds")
+    store = json.loads(DATA.read_text(encoding="utf-8")) if DATA.exists() else {"source": BASE + "/out/index.do", "items": []}
+    before = json.dumps(store["items"], ensure_ascii=False, sort_keys=True)
+    known = {(i["kind"], i["id"]): i for i in store["items"]}
+
+    csrf, recent, notice = parse_index(fetch("/out/index.do"))
+    if not recent and not notice:
+        print("목록을 찾지 못했습니다. 법무포털 화면 구조가 바뀌었을 수 있습니다.", file=sys.stderr)
+        sys.exit(1)
+
+    for item in recent + notice:
+        key = (item["kind"], item["id"])
+        old = known.get(key)
+        if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("history") is not None):
+            old["title"] = item["title"]
+            continue
+        time.sleep(2)
+        try:
+            extra = notice_detail(item, csrf) if item["kind"] == "notice" else recent_detail(item, csrf)
+        except Exception as e:  # 상세 화면 실패는 목록만 저장하고 다음 실행에 다시 시도
+            print(f"상세 수집 실패 {key}: {e}", file=sys.stderr)
+            extra = {}
+        merged = {**(old or {}), **item, **extra, "market": market_of(item["title"])}
+        merged.setdefault("first_seen", now[:10])
+        known[key] = merged
+
+    items = sorted(known.values(), key=lambda i: (i.get("date", ""), i["id"]), reverse=True)
+    store["items"] = items
+    after = json.dumps(items, ensure_ascii=False, sort_keys=True)
+    if after != before:
+        store["updated_at"] = now
+        DATA.write_text(json.dumps(store, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(f"갱신: 항목 {len(items)}건")
+    else:
+        print("변경 없음")
+    STATUS.write_text(json.dumps({"checked_at": now, "recent_on_page": len(recent), "notice_on_page": len(notice)}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
