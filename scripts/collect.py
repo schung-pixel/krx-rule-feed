@@ -78,6 +78,30 @@ def notice_detail(item, csrf):
     return {"body": body, "points": points, "due": norm_date(due.group(1)) if due else "", "files": files}
 
 
+MARK = re.compile(r"[<\[](신설|개정|삭제|전문개정|본조신설|제목개정|종전[^>\]]*)\s*((?:\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.?,?\s*)+)[>\]]")
+
+
+def parse_articles(page):
+    """규정 보기 화면에서 조문 단위로 (조문명, 본문, 개정 표시, 강조 부분)을 뽑는다."""
+    arts = []
+    for blk in re.split(r'<div id="\d+">', page)[1:]:
+        if 'class="Mjo"' not in blk:
+            continue
+        lab = re.search(r"<strong>(.*?)</strong>", blk, re.S)
+        if not lab:
+            continue
+        label = text_of(lab.group(1))
+        raw = html.unescape(blk)
+        marks = []
+        for kind, dates in MARK.findall(raw):
+            for d in re.findall(r"\d{4}\.\s*\d{1,2}\.\s*\d{1,2}", dates):
+                marks.append({"type": kind, "date": norm_date(d)})
+        hl = [text_of(h) for h in re.findall(r"background-color:\s*#f1d0a7;'>(.*?)</span>", blk, re.S)]
+        body = text_of(blk[blk.find("</strong>") + 9:] if "</strong>" in blk else blk)
+        arts.append({"label": label, "text": body, "marks": marks, "highlight": [h for h in hl if h]})
+    return arts
+
+
 def recent_detail(item, csrf):
     page = fetch("/out/regulation/regulationViewPop.do", {"bookid": item["id"], "noformyn": "N", "_csrf": csrf})
     hist = []
@@ -87,7 +111,29 @@ def recent_detail(item, csrf):
             hist.append(entry)
         if len(hist) >= 5:
             break
-    return {"history": hist}
+    out = {"history": hist, "changes": [], "buchik": ""}
+    if not hist:
+        return out
+    latest = hist[0]["date"]
+    arts = parse_articles(page)
+    hit = [a for a in arts if any(m["date"] == latest for m in a["marks"])]
+    if not hit:  # 개정 표시 날짜가 시행일과 다른 경우, 화면에서 최신 개정으로 강조한 조문을 쓴다
+        hit = [a for a in arts if a["highlight"]]
+    for a in hit:
+        if True:
+            out["changes"].append({
+                "label": a["label"],
+                "kinds": sorted({m["type"] for m in a["marks"] if m["date"] == latest}),
+                "text": a["text"][:6000],
+                "highlight": a["highlight"][:10],
+            })
+    # 최신 개정의 부칙(시행일, 경과조치)
+    no = hist[0]["no"].replace("제", "").replace("호", "")
+    m = re.search(r"부칙\s*&lt;제" + no + r"호[^&]*&gt;\s*</a></p>(.*?)<p class=\"buchik_title\"", page, re.S)
+    if m:
+        out["buchik"] = text_of(m.group(1))[:3000]
+    out["article_count"] = len(arts)
+    return out
 
 
 def main():
@@ -104,7 +150,7 @@ def main():
     for item in recent + notice:
         key = (item["kind"], item["id"])
         old = known.get(key)
-        if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("history") is not None):
+        if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("changes") is not None):
             old["title"] = item["title"]
             continue
         time.sleep(2)
