@@ -1,9 +1,11 @@
 name: KRX 법무포털 수집
 
 on:
-  schedule:
-    # 평일(월~금) 오전 8시 17분 KST = 일~목 23:17 UTC
-    - cron: "17 23 * * 0-4"
+  # 2026.12.1부터 KRX 법무포털이 해외 IP(GitHub 서버 포함)를 차단(Akamai 403)해 예약 실행을 멈춤.
+  # 갱신은 요청할 때 수동으로 한다. 다시 켜려면 아래 세 줄의 주석을 푼다.
+  # schedule:
+  #   # 평일(월~금) 오전 8시 17분 KST = 일~목 23:17 UTC
+  #   - cron: "17 23 * * 0-4"
   workflow_dispatch:
 
 permissions:
