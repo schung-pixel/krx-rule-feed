@@ -1,6 +1,6 @@
 # krx-rule-feed
 
-KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「규정 제·개정예고」 목록을 평일 오전 8시 17분(KST)에 GitHub Actions로 수집해 `data/krx_rules.json`에 누적합니다. 상장규정 Q&A 앱의 제개정 탭이 이 파일을 읽습니다.
+KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「규정 제·개정예고」 목록을 한국에 있는 PC에서 평일 오전 8시 30분에 수집해 `data/krx_rules.json`에 누적합니다. 상장규정 Q&A 앱의 제개정 탭이 이 파일을 읽습니다.
 
 ## 파일
 
@@ -9,7 +9,10 @@ KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「�
 | `data/krx_rules.json` | 수집한 항목 누적본. 내용이 바뀐 날만 커밋 |
 | `data/status.json` | 마지막 확인 시각과 화면에 보인 항목 수 |
 | `scripts/collect.py` | 수집 스크립트(표준 라이브러리만 사용) |
-| `.github/workflows/collect.yml` | 평일 1회 예약 실행, 수동 실행 가능 |
+| `pc/krx_install.bat` | PC 설치 파일(더블클릭). Git과 전용 Python 준비, GitHub 로그인, 작업 스케줄러 등록 |
+| `pc/run.ps1` | 예약 실행되는 수집 작업. 저장소 최신화, 수집, GitHub 반영 |
+| `pc/krx_uninstall.bat` | 자동 실행 해제와 삭제 |
+| `.github/workflows/collect.yml` | 예전 GitHub Actions 수집. 법무포털이 GitHub 서버 접속을 거부(403)해 예약 실행은 꺼 둠 |
 
 ## 항목 필드
 
@@ -22,3 +25,10 @@ KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「�
 - 새 항목이나 날짜가 바뀐 항목만 상세 화면을 열고, 요청 사이에 2초 간격을 둡니다.
 - 첨부 파일(PDF, HWP)은 내려받지 않습니다. 원문은 법무포털에서 확인합니다.
 - 수집 내용은 법무포털 게시 내용을 옮긴 것이며, 법적 효력이 있는 원문은 KRX 법무포털입니다.
+
+## PC 수집
+
+- 설치 위치는 `%LOCALAPPDATA%\krx-rule-feed`, 기록은 그 안의 `collect.log`입니다.
+- 예약 시각에 PC가 꺼져 있거나 절전 중이면 다음에 켰을 때 실행합니다.
+- PC는 실행할 때마다 이 저장소의 최신 코드를 받아 쓰므로, 수집 프로그램을 고치면 다음 실행부터 적용됩니다.
+- GitHub 로그인이 풀리면 `krx_install.bat`을 다시 실행합니다.

@@ -168,11 +168,11 @@ def main():
     after = json.dumps(items, ensure_ascii=False, sort_keys=True)
     if after != before:
         store["updated_at"] = now
-        DATA.write_text(json.dumps(store, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        DATA.write_text(json.dumps(store, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
         print(f"갱신: 항목 {len(items)}건")
     else:
         print("변경 없음")
-    STATUS.write_text(json.dumps({"checked_at": now, "recent_on_page": len(recent), "notice_on_page": len(notice)}, ensure_ascii=False) + "\n", encoding="utf-8")
+    STATUS.write_text(json.dumps({"checked_at": now, "recent_on_page": len(recent), "notice_on_page": len(notice)}, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
