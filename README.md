@@ -14,6 +14,7 @@ KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「�
 | `scripts/collect.py` | 수집 스크립트(표준 라이브러리만 사용) |
 | `pc/krx_install.bat` | PC 설치 파일(더블클릭). Git과 전용 Python 준비, GitHub 로그인, 작업 스케줄러 등록 |
 | `pc/run.ps1` | 예약 실행되는 수집 작업. 저장소 최신화, 수집, GitHub 반영 |
+| `pc/krx_mac.sh` | 맥북용 수동 수집(자동 실행 없음). 첫 실행 때 준비와 GitHub 로그인까지 함 |
 | `pc/krx_uninstall.bat` | 자동 실행 해제와 삭제 |
 | `.github/workflows/collect.yml` | 예전 GitHub Actions 수집. 법무포털이 GitHub 서버 접속을 거부(403)해 예약 실행은 꺼 둠 |
 
@@ -35,3 +36,14 @@ KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「�
 - 예약 시각에 PC가 꺼져 있거나 절전 중이면 다음에 켰을 때 실행합니다.
 - PC는 실행할 때마다 이 저장소의 최신 코드를 받아 쓰므로, 수집 프로그램을 고치면 다음 실행부터 적용됩니다.
 - GitHub 로그인이 풀리면 `krx_install.bat`을 다시 실행합니다.
+
+## 맥북 수집(수동)
+
+터미널에 아래 한 줄을 붙여넣습니다. 한 번 성공하면 바탕화면의 `KRX_수집.command`를 더블클릭해도 됩니다.
+
+```
+bash <(curl -fsSL https://raw.githubusercontent.com/schung-pixel/krx-rule-feed/main/pc/krx_mac.sh)
+```
+
+- 설치 위치는 `~/Library/Application Support/krx-rule-feed`입니다. 지우려면 이 폴더와 바탕화면 파일을 삭제합니다.
+- 윈도우 PC와 같은 저장소에 올리므로 이미 받은 항목은 건너뜁니다.
