@@ -70,7 +70,12 @@ def curl_request(url, body, head, timeout):
     return p.stdout
 
 
+token = None  # 첨부를 받을 때 새로 발급받은 요청 토큰. 있으면 이후 요청에도 이것을 쓴다
+
+
 def fetch(path, data=None):
+    if token and data and "_csrf" in data:
+        data = {**data, "_csrf": token}
     body = urllib.parse.urlencode(data).encode() if data is not None else None
     return request(path, body, 30).decode("utf-8", errors="replace")
 
@@ -104,18 +109,19 @@ def file_links(page):
 
 
 def fetch_file(name, server, folder, csrf):
-    """화면의 내려받기 단추와 같은 요청. 문서 파일이 아니면(오류 화면) None."""
-    data = urllib.parse.urlencode({"Serverfile": server, "Pcfilename": name, "folder": folder, "_csrf": csrf}).encode()
-    for path in ("/Download.do", "/out/Download.do"):
-        time.sleep(2)
-        try:
-            b = request(path, data, 60)
-        except Exception as e:
-            print(f"첨부 요청 실패 {path} {server}: {e}", file=sys.stderr)
-            continue
-        if b[:4] in (b"\xd0\xcf\x11\xe0", b"%PDF", b"PK\x03\x04") or b[:8] == b"HWP Docu":
-            return b
-        print(f"문서가 아닌 응답 {path} {server}: {len(b)}바이트 {b[:60]!r}", file=sys.stderr)
+    """화면의 내려받기 단추(mten.util.js의 downFile)와 같은 순서: 토큰을 새로 받은 뒤 파일을 요청한다. 문서가 아니면 None."""
+    global token
+    time.sleep(2)
+    try:
+        token = json.loads(fetch("/login/getData.do", {}))["data"]["_csrf"]
+        data = {"Serverfile": server, "Pcfilename": name, "folder": folder, "_csrf": token}
+        b = request("/Download.do", urllib.parse.urlencode(data).encode(), 60)
+    except Exception as e:
+        print(f"첨부 요청 실패 {server}: {e}", file=sys.stderr)
+        return None
+    if b[:4] in (b"\xd0\xcf\x11\xe0", b"%PDF", b"PK\x03\x04") or b[:8] == b"HWP Docu":
+        return b
+    print(f"문서가 아닌 응답 {server}: {len(b)}바이트 {b[:90].decode('euc-kr', 'replace')!r}", file=sys.stderr)
     return None
 
 
@@ -297,55 +303,39 @@ WATCH = ["시장감시규정"]
 
 
 def find_rule(title, page):
-    """화면에서 이름이 정확히 같은 규정의 내부 번호를 찾는다."""
-    name = r"\s*".join(map(re.escape, title.replace(" ", "")))
-    for pat in (r"""\(\s*['"](\d{6,})['"][^)]*\)[^<>]*>\s*(?:<[^>]+>\s*)*""" + name + r"\s*<",
-                r"""['"]?(?:bookid|id|key)['"]?\s*[:=]\s*['"]?(\d{6,})['"]?[^{}<>]{0,300}?['">]\s*""" + name + r"""\s*['"<]"""):
-        m = re.search(pat, page, re.I)
-        if m:
-            return m.group(1)
-    return ""
+    """규정 검색 결과에서 이름이 정확히 같은 규정의 (내부 번호, 시행일)을 찾는다."""
+    for bid, name, rest in re.findall(r"goToView\('rule',\s*'(\d+)'[^)]*\)\"?[^>]*>(.*?)</dt>(.*?)</dl>", page, re.S):
+        if re.sub(r"\s", "", text_of(name)) == re.sub(r"\s", "", title):
+            d = re.search(r"<span>\s*(\d{4})(\d{2})(\d{2})\s*</span>", rest)
+            return bid, "-".join(d.groups()) if d else ""
+    return "", ""
 
 
-def collect_watch(index_page, csrf):
-    """WATCH 규정의 원문을 한 번 받아 둔다. 첫 화면과 거기서 이어지는 목록 화면(최대 8곳)에서 번호를 찾고,
-    못 찾으면 첫 화면 사본을 남겨 다음에 경로를 고칠 수 있게 한다. 받은 뒤의 개정은 최근개정 목록으로 수집한다."""
+def collect_watch(csrf):
+    """WATCH 규정을 법무포털 규정 검색에서 찾아 현행 원문을 보관한다. 7일마다 번호가 바뀌었는지 확인한다."""
     path = ROOT / "data" / "watch.json"
     state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    today = datetime.now(KST).date()
-    todo = [t for t in WATCH if not state.get(t, {}).get("id")
-            and (today - datetime.fromisoformat(state.get(t, {}).get("tried", "2000-01-01")).date()).days >= 7]
-    if not todo:
-        return
-    pages, seen = [("/out/index.do", index_page)], {"/out/index.do"}
-    links = [u for u in re.findall(r"""['"]((?:/out|/web)/[A-Za-z0-9_/]+\.do)['"?]""", index_page)
-             if not re.search(r"ViewPop|Download|login|logout|print|excel|save|delete|update|insert|regist|modify|proc", u, re.I)]
-    for u in dict.fromkeys(links):
-        if u in seen or len(pages) > 8:
+    today, changed = datetime.now(KST).date(), False
+    for title in WATCH:
+        rec = state.get(title, {})
+        if rec.get("id") and (today - datetime.fromisoformat(rec["checked"]).date()).days < 7:
             continue
-        seen.add(u); time.sleep(2)
-        try:
-            pages.append((u, fetch(u, {"_csrf": csrf})))
-        except Exception as e:
-            print(f"목록 화면 실패 {u}: {e}", file=sys.stderr)
-    for title in todo:
-        rec = {"tried": today.isoformat(), "paths": [u for u, _ in pages]}
-        for u, page in pages:
-            bid = find_rule(title, page)
-            if not bid:
-                continue
+        time.sleep(2)
+        page = fetch("/out/sch/outsearch.do", {"Menucd": "BYLAW", "index": "law_rule", "gbn": "out", "ruleSchTxt": title,
+                                               "stxt": title, "rulepageno": "1", "_csrf": csrf})
+        bid, date = find_rule(title, page)
+        if not bid:
+            print(f"규정 검색에서 찾지 못함: {title}", file=sys.stderr)
+            continue
+        item = {"kind": "recent", "id": bid, "title": title, "date": date}
+        if not full_path(item).exists():
             time.sleep(2)
-            item = {"kind": "recent", "id": bid, "title": title, "date": today.isoformat()}
             save_full(item, fetch("/out/regulation/regulationViewPop.do", {"bookid": bid, "noformyn": "N", "_csrf": csrf}))
-            if full_path(item).exists():
-                rec.update(id=bid, found=u, file=full_path(item).name)
-                break
-        if "id" not in rec:
-            for n, (u, page) in enumerate(pages):
-                write_gz(FULL / f"nav_{n}.html.gz", f"<!-- {u} -->\n" + page)
-            print(f"{title}의 번호를 찾지 못해 목록 화면 사본을 남김", file=sys.stderr)
-        state[title] = rec
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        if full_path(item).exists():
+            state[title] = {"id": bid, "date": date, "file": full_path(item).name, "checked": today.isoformat()}
+            changed = True
+    if changed:
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
 def main():
@@ -354,8 +344,7 @@ def main():
     before = json.dumps(store["items"], ensure_ascii=False, sort_keys=True)
     known = {(i["kind"], i["id"]): i for i in store["items"]}
 
-    index_page = fetch("/out/index.do")
-    csrf, recent, notice = parse_index(index_page)
+    csrf, recent, notice = parse_index(fetch("/out/index.do"))
     if not recent and not notice:
         print("목록을 찾지 못했습니다. 법무포털 화면 구조가 바뀌었을 수 있습니다.", file=sys.stderr)
         sys.exit(1)
@@ -388,7 +377,7 @@ def main():
             print(f'첨부 수집 실패 {item["title"]}: {e}', file=sys.stderr)
 
     try:
-        collect_watch(index_page, csrf)
+        collect_watch(csrf)
     except Exception as e:
         print(f"추가 규정 수집 실패: {e}", file=sys.stderr)
 

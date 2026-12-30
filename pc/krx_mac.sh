@@ -76,7 +76,7 @@ main() {
   git -C "$REPO" config --add credential.helper "!'$gh' auth git-credential"
   [ "$(uname)" = Darwin ] && setup_certs
   echo "  첨부 파일까지 받느라 몇 분 걸릴 수 있습니다."
-  PYTHONDONTWRITEBYTECODE=1 python3 -X utf8 "$REPO/scripts/collect.py" 2>&1 | sed 's/^/  /'
+  PYTHONDONTWRITEBYTECODE=1 python3 -u -X utf8 "$REPO/scripts/collect.py" 2>&1 | sed 's/^/  /'
   [ "${PIPESTATUS[0]}" -eq 0 ] || die "법무포털 수집에 실패했습니다. 위 메시지를 그대로 알려 주세요."
 
   echo "[5/5] GitHub에 올리기"
