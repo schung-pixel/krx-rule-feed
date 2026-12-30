@@ -54,14 +54,61 @@ def full_path(item):
     return FULL / f'{item["id"]}_{item.get("date") or "nodate"}.html.gz'
 
 
+def write_gz(path, page):
+    page = re.sub(r'(<[^>]*_csrf[^>]*>)', "", page)
+    page = re.sub(r'(_csrf["\']?\s*[,:=]\s*(?:value\s*:\s*)?["\'])[^"\']+', r"\1", page)
+    page = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "", page)  # 접속 토큰
+    FULL.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(page.encode("utf-8"), 9, mtime=0))
+
+
+def edition_of(page):
+    """화면에 실제로 뜬 판의 내부 번호. 시행 전 규정을 열면 현행판이 먼저 뜬다."""
+    m = re.search(r'id="BOOKID"\s+value="(\d+)"', page)
+    return m.group(1) if m else ""
+
+
+def fetch_edition(item, csrf):
+    """요청한 판의 화면을 받는다. 현행판이 뜨면 시행 예정판을 여는 방식을 차례로 시도한다."""
+    base = {"bookid": item["id"], "noformyn": "N", "_csrf": csrf}
+    page = fetch("/out/regulation/regulationViewPop.do", base)
+    if edition_of(page) in ("", item["id"]):
+        return page
+    if wants_full(item):
+        dbg = page  # 화면 동작 분석용(스크립트 포함)
+        for src in [u for u in re.findall(r'<script[^>]+src="(/[^"]+)"', page) if not re.search(r"jquery|extjs|webjars|\.min\.", u, re.I)][:6]:
+            time.sleep(1)
+            try:
+                dbg += f"\n<!-- {src} -->\n" + fetch(src)
+            except Exception as e:
+                print(f"스크립트 확인 실패 {src}: {e}", file=sys.stderr)
+        write_gz(FULL / f'current_{item["id"]}.html.gz', dbg)
+    rev = re.search(r"goRegulationView\('" + item["id"] + r"','(\w+)',\s*'([^']*)'\)", page)
+    rev = rev.group(2) if rev else ""
+    for path, extra in (
+        ("/out/regulation/regulationViewPop.do", {"revtxt": rev, "gbnid": "", "mtype": "", "searchForm": "", "Menucd": ""}),
+        ("/out/regulation/regulationViewPop.do", {"noformyn": "Y"}),
+        ("/out/regulation/regulationViewPop.do", {"gbnid": "H", "mtype": "his"}),
+        ("/out/regulation/regulationView.do", {}),
+    ):
+        time.sleep(2)
+        try:
+            other = fetch(path, {**base, **extra})
+        except Exception as e:
+            print(f"시행 예정판 시도 실패 {path} {extra}: {e}", file=sys.stderr)
+            continue
+        if edition_of(other) == item["id"]:
+            print(f"시행 예정판 열림: {path} {extra}")
+            return other
+    return page
+
+
 def save_full(item, page):
     if len(page) < 5000 or "Mjo" not in page:  # 오류 화면은 보관하지 않는다
         print(f'조문 화면이 아니어서 보관하지 않음: {item["title"]}', file=sys.stderr)
         return
     page = re.sub(r"(?is)<script.*?</script>", "", page)
-    page = re.sub(r'(<[^>]*_csrf[^>]*>)', "", page)
-    FULL.mkdir(parents=True, exist_ok=True)
-    full_path(item).write_bytes(gzip.compress(page.encode("utf-8"), 9, mtime=0))
+    write_gz(full_path(item), page)
     print(f'원문 보관: {item["title"]} {item.get("date", "")}')
 
 
@@ -126,8 +173,9 @@ def parse_articles(page):
 
 
 def recent_detail(item, csrf):
-    page = fetch("/out/regulation/regulationViewPop.do", {"bookid": item["id"], "noformyn": "N", "_csrf": csrf})
-    if wants_full(item):
+    page = fetch_edition(item, csrf)
+    shown = edition_of(page) in ("", item["id"])
+    if wants_full(item) and shown:
         save_full(item, page)
     hist = []
     for kind, d, no in re.findall(r"(?:제\d+차\s*)?(일부개정|전부개정|개정|제정)\s*(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.)\s*[^<\d]*?(제\s*\d+\s*호)", page):
@@ -136,8 +184,8 @@ def recent_detail(item, csrf):
             hist.append(entry)
         if len(hist) >= 5:
             break
-    out = {"history": hist, "changes": [], "buchik": ""}
-    if not hist:
+    out = {"history": hist, "changes": [], "buchik": "", "pending": not shown}
+    if not hist or not shown:  # 시행 예정판을 열지 못했으면 현행판에서 뽑은 조문을 개정 내용으로 쓰지 않는다
         return out
     latest = hist[0]["date"]
     arts = parse_articles(page)
@@ -176,6 +224,7 @@ def main():
         key = (item["kind"], item["id"])
         old = known.get(key)
         if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("changes") is not None) \
+                and not old.get("pending") and ("pending" in old or item["kind"] == "notice" or item["date"] <= now[:10] and item["date"]) \
                 and (not wants_full(item) or full_path(item).exists()):
             old["title"] = item["title"]
             continue
