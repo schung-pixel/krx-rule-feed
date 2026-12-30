@@ -8,6 +8,7 @@ KRX 법무포털(rule.krx.co.kr) 첫 화면의 「최근개정 규정」과 「�
 |---|---|
 | `data/krx_rules.json` | 수집한 항목 누적본. 내용이 바뀐 날만 커밋 |
 | `data/status.json` | 마지막 확인 시각과 화면에 보인 항목 수 |
+| `data/full/` | 코스닥과 전문평가 관련 규정의 조문 화면 전체(번호_시행일.html.gz). 앱 원문 교체에 사용 |
 | `scripts/collect.py` | 수집 스크립트(표준 라이브러리만 사용) |
 | `pc/krx_install.bat` | PC 설치 파일(더블클릭). Git과 전용 Python 준비, GitHub 로그인, 작업 스케줄러 등록 |
 | `pc/run.ps1` | 예약 실행되는 수집 작업. 저장소 최신화, 수집, GitHub 반영 |

@@ -4,6 +4,7 @@
 - 새 항목이나 날짜가 바뀐 항목만 상세 화면을 연다(사이트 부담 최소화, 요청 사이 2초 간격).
 - 내용이 바뀌었을 때만 krx_rules.json을 다시 쓰고, 확인 시각은 data/status.json에 남긴다.
 """
+import gzip
 import html
 import http.cookiejar
 import json
@@ -19,6 +20,7 @@ BASE = "https://rule.krx.co.kr"
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "krx_rules.json"
 STATUS = ROOT / "data" / "status.json"
+FULL = ROOT / "data" / "full"  # 규정 보기 화면 전체(앱 원문 교체용). <내부 번호>_<시행일>.html.gz
 KST = timezone(timedelta(hours=9))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
@@ -40,6 +42,27 @@ def text_of(fragment):
     s = html.unescape(re.sub(r"<[^>]+>", "", s)).replace("﻿", "").replace("\xa0", " ")
     lines = [re.sub(r"[ \t]+", " ", l).strip() for l in s.splitlines()]
     return "\n".join(l for l in lines if l)
+
+
+def wants_full(item):
+    """앱 원문을 교체하는 데 쓰는 규정만 화면 전체를 보관한다."""
+    t = item["title"]
+    return item["kind"] == "recent" and ("코스닥" in t or any(k in t for k in ("전문평가", "전문가회의", "기술성장기업", "중복상장", "상장적격성")))
+
+
+def full_path(item):
+    return FULL / f'{item["id"]}_{item.get("date") or "nodate"}.html.gz'
+
+
+def save_full(item, page):
+    if len(page) < 5000 or "Mjo" not in page:  # 오류 화면은 보관하지 않는다
+        print(f'조문 화면이 아니어서 보관하지 않음: {item["title"]}', file=sys.stderr)
+        return
+    page = re.sub(r"(?is)<script.*?</script>", "", page)
+    page = re.sub(r'(<[^>]*_csrf[^>]*>)', "", page)
+    FULL.mkdir(parents=True, exist_ok=True)
+    full_path(item).write_bytes(gzip.compress(page.encode("utf-8"), 9, mtime=0))
+    print(f'원문 보관: {item["title"]} {item.get("date", "")}')
 
 
 def norm_date(s):
@@ -104,6 +127,8 @@ def parse_articles(page):
 
 def recent_detail(item, csrf):
     page = fetch("/out/regulation/regulationViewPop.do", {"bookid": item["id"], "noformyn": "N", "_csrf": csrf})
+    if wants_full(item):
+        save_full(item, page)
     hist = []
     for kind, d, no in re.findall(r"(?:제\d+차\s*)?(일부개정|전부개정|개정|제정)\s*(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.)\s*[^<\d]*?(제\s*\d+\s*호)", page):
         entry = {"type": kind, "date": norm_date(d), "no": re.sub(r"\s+", "", no)}
@@ -150,7 +175,8 @@ def main():
     for item in recent + notice:
         key = (item["kind"], item["id"])
         old = known.get(key)
-        if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("changes") is not None):
+        if old and old.get("date") == item["date"] and (old.get("body") is not None or old.get("changes") is not None) \
+                and (not wants_full(item) or full_path(item).exists()):
             old["title"] = item["title"]
             continue
         time.sleep(2)
@@ -158,6 +184,8 @@ def main():
             extra = notice_detail(item, csrf) if item["kind"] == "notice" else recent_detail(item, csrf)
         except Exception as e:  # 상세 화면 실패는 목록만 저장하고 다음 실행에 다시 시도
             print(f"상세 수집 실패 {key}: {e}", file=sys.stderr)
+            extra = {}
+        if old and item["kind"] == "recent" and not extra.get("history"):  # 오류 화면이면 기존 내용을 지키고 다음에 다시 시도
             extra = {}
         merged = {**(old or {}), **item, **extra, "market": market_of(item["title"])}
         merged.setdefault("first_seen", now[:10])
