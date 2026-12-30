@@ -74,12 +74,12 @@ try {
 
     Write-Host "[6/6] 평일 자동 실행 등록"
     $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Run`""
-    $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday -At "08:30"
+    $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday -At "09:30"
     $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $set -Description "KRX 법무포털 제개정 목록을 받아 GitHub krx-rule-feed에 올립니다." -Force | Out-Null
 
     Write-Host ""
-    Write-Host "설치를 마쳤습니다. 평일 오전 8시 30분에 자동으로 수집합니다." -ForegroundColor Green
+    Write-Host "설치를 마쳤습니다. 평일 오전 9시 30분에 자동으로 수집합니다." -ForegroundColor Green
     Write-Host "그때 PC가 꺼져 있으면 다음에 켰을 때 수집합니다."
     Write-Host "기록 파일: $Base\collect.log"
     exit 0
