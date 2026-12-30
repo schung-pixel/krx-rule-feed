@@ -70,12 +70,7 @@ def curl_request(url, body, head, timeout):
     return p.stdout
 
 
-token = None  # 첨부를 받을 때 새로 발급받은 요청 토큰. 있으면 이후 요청에도 이것을 쓴다
-
-
 def fetch(path, data=None):
-    if token and data and "_csrf" in data:
-        data = {**data, "_csrf": token}
     body = urllib.parse.urlencode(data).encode() if data is not None else None
     return request(path, body, 30).decode("utf-8", errors="replace")
 
@@ -109,15 +104,19 @@ def file_links(page):
 
 
 def fetch_file(name, server, folder, csrf):
-    """화면의 내려받기 단추(mten.util.js의 downFile)와 같은 순서: 토큰을 새로 받은 뒤 파일을 요청한다. 문서가 아니면 None."""
-    global token
-    time.sleep(2)
-    try:
-        token = json.loads(fetch("/login/getData.do", {}))["data"]["_csrf"]
-        data = {"Serverfile": server, "Pcfilename": name, "folder": folder, "_csrf": token}
-        b = request("/Download.do", urllib.parse.urlencode(data).encode(), 60)
-    except Exception as e:
-        print(f"첨부 요청 실패 {server}: {e}", file=sys.stderr)
+    """화면의 내려받기 단추(mten.util.js의 downFile)와 같은 순서: 내려받기용 토큰을 새로 받은 뒤 파일을 요청한다.
+    이 토큰은 내려받기에만 통하고, 화면 요청에는 첫 화면의 토큰(csrf)을 계속 써야 한다. 문서가 아니면 None."""
+    for n in (1, 2, 3):
+        time.sleep(2 * n)
+        try:
+            tk = json.loads(fetch("/login/getData.do", {}))["data"]["_csrf"]
+            data = {"Serverfile": server, "Pcfilename": name, "folder": folder, "_csrf": tk}
+            b = request("/Download.do", urllib.parse.urlencode(data).encode(), 60)
+            break
+        except Exception as e:  # 503 같은 일시 오류는 조금 쉬었다가 다시 시도
+            err = e
+    else:
+        print(f"첨부 요청 실패 {server}: {err}", file=sys.stderr)
         return None
     if b[:4] in (b"\xd0\xcf\x11\xe0", b"%PDF", b"PK\x03\x04") or b[:8] == b"HWP Docu":
         return b
@@ -154,7 +153,7 @@ def save_files(item, csrf, budget):
         d.mkdir(parents=True, exist_ok=True)
         (d / safe).write_bytes(b)
         have["files"][safe] = name
-        idx.write_text(json.dumps(have, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        idx.write_text(json.dumps(have, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print(f"첨부 보관: {name}")
     if links and not fails and item["kind"] == "notice":
         item["files_done"] = True
