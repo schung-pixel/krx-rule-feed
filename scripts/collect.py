@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "krx_rules.json"
 STATUS = ROOT / "data" / "status.json"
 FULL = ROOT / "data" / "full"  # 규정 보기 화면 전체(앱 원문 교체용). <내부 번호>_<시행일>.html.gz
+FILES = ROOT / "data" / "files"  # 별표, 서식, 예고 첨부. <내부 번호>/<서버 파일명>, 이름은 index.json
 KST = timezone(timedelta(hours=9))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
@@ -52,6 +53,70 @@ def wants_full(item):
 
 def full_path(item):
     return FULL / f'{item["id"]}_{item.get("date") or "nodate"}.html.gz'
+
+
+def file_links(page):
+    """화면의 첨부 목록: (표시 이름, 서버 파일명, 폴더). 표시 이름은 'A'+'_'+'B.hwp' 꼴의 문자열 이음일 수 있다."""
+    out, seen = [], set()
+    for name, server, folder in re.findall(r"downFile(?:View)?\((.+?),\s*'([^',]+)',\s*'(ATTACH|BBS)'\)", page):
+        if server not in seen:
+            seen.add(server)
+            out.append((html.unescape("".join(re.findall(r"'([^']*)'", name))), server, folder))
+    return out
+
+
+def fetch_file(name, server, folder, csrf):
+    """화면의 내려받기 단추와 같은 요청. 문서 파일이 아니면(오류 화면) None."""
+    data = urllib.parse.urlencode({"Serverfile": server, "Pcfilename": name, "folder": folder, "_csrf": csrf}).encode()
+    for path in ("/Download.do", "/out/Download.do"):
+        time.sleep(2)
+        try:
+            req = urllib.request.Request(BASE + path, data=data, headers={"User-Agent": UA, "Referer": BASE + "/out/index.do"})
+            with opener.open(req, timeout=60) as r:
+                b = r.read(20_000_000)
+        except Exception as e:
+            print(f"첨부 요청 실패 {path} {server}: {e}", file=sys.stderr)
+            continue
+        if b[:4] in (b"\xd0\xcf\x11\xe0", b"%PDF", b"PK\x03\x04") or b[:8] == b"HWP Docu":
+            return b
+        print(f"문서가 아닌 응답 {path} {server}: {len(b)}바이트 {b[:60]!r}", file=sys.stderr)
+    return None
+
+
+def save_files(item, csrf, budget):
+    """코스닥과 전문평가 관련 규정의 별표, 서식과 코스닥 예고의 첨부를 한 번만 받는다."""
+    if item["kind"] == "recent":
+        if not wants_full(item) or not full_path(item).exists():
+            return budget
+        page = gzip.decompress(full_path(item).read_bytes()).decode("utf-8")
+    elif item.get("market") != "코스닥" or item.get("files_done"):
+        return budget
+    else:
+        time.sleep(2)
+        page = fetch("/out/pds/pdsViewPop.do", {"BBSID": item["id"], "Menuid": item.get("menu", "10000016"), "_csrf": csrf})
+    d = FILES / item["id"]
+    idx = d / "index.json"
+    have = json.loads(idx.read_text(encoding="utf-8")) if idx.exists() else {"title": item["title"], "date": item.get("date", ""), "files": {}}
+    links, fails = file_links(page), 0
+    for name, server, folder in links:
+        safe = re.sub(r"[^\w.\-]", "_", server)
+        if safe in have["files"]:
+            continue
+        if budget <= 0 or fails >= 2:
+            return budget
+        budget -= 1
+        b = fetch_file(name, server, folder, csrf)
+        if b is None:
+            fails += 1
+            continue
+        d.mkdir(parents=True, exist_ok=True)
+        (d / safe).write_bytes(b)
+        have["files"][safe] = name
+        idx.write_text(json.dumps(have, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        print(f"첨부 보관: {name}")
+    if links and not fails and item["kind"] == "notice":
+        item["files_done"] = True
+    return budget
 
 
 def write_gz(path, page):
@@ -221,6 +286,13 @@ def main():
         merged = {**(old or {}), **item, **extra, "market": market_of(item["title"])}
         merged.setdefault("first_seen", now[:10])
         known[key] = merged
+
+    budget = 40  # 한 번 실행에 받는 첨부 수 상한
+    for item in recent + notice:
+        try:
+            budget = save_files(known[(item["kind"], item["id"])], csrf, budget)
+        except Exception as e:
+            print(f'첨부 수집 실패 {item["title"]}: {e}', file=sys.stderr)
 
     items = sorted(known.values(), key=lambda i: (i.get("date", ""), i["id"]), reverse=True)
     store["items"] = items
