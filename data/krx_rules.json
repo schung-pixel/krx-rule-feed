@@ -549,7 +549,8 @@
     "코스닥시장 공시규정 시행세칙 일부개정세칙안_의견수렴 공고문.pdf"
    ],
    "market": "코스닥",
-   "first_seen": "2026-12-30"
+   "first_seen": "2026-12-30",
+   "files_done": true
   },
   {
    "kind": "notice",
@@ -570,7 +571,8 @@
     "코스닥시장 공시규정 일부개정규정안_의견수렴 공고문.pdf"
    ],
    "market": "코스닥",
-   "first_seen": "2026-12-30"
+   "first_seen": "2026-12-30",
+   "files_done": true
   },
   {
    "kind": "notice",
@@ -631,7 +633,8 @@
     "코스닥시장 상장규정 시행세칙 일부개정세칙안(예고).pdf"
    ],
    "market": "코스닥",
-   "first_seen": "2026-12-30"
+   "first_seen": "2026-12-30",
+   "files_done": true
   },
   {
    "kind": "notice",
@@ -1010,7 +1013,8 @@
     "코스닥시장 상장규정 일부개정규정안_예고.pdf"
    ],
    "market": "코스닥",
-   "first_seen": "2026-11-30"
+   "first_seen": "2026-11-30",
+   "files_done": true
   },
   {
    "kind": "notice",
@@ -1636,5 +1640,5 @@
    "pending": false
   }
  ],
- "updated_at": "2026-12-30T16:03:28+09:00"
+ "updated_at": "2026-12-30T22:39:17+09:00"
 }
