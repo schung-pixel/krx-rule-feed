@@ -9,8 +9,12 @@ import html
 import http.cookiejar
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -29,12 +33,46 @@ jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
 
+use_curl = False  # 이 PC의 Python이 인증서를 확인하지 못하면 켠다
+curl_jar = None
+
+
+def request(path, body, timeout):
+    """법무포털에 요청하고 응답 바이트를 돌려준다. Python에 인증서 목록이 없는 PC(맥의 python.org판 등)에서는
+    운영체제의 인증서를 쓰는 curl로 바꿔 요청한다. 인증서 검증은 두 방법 모두 그대로 한다."""
+    global use_curl
+    url, head = BASE + path, {"User-Agent": UA, "Referer": BASE + "/out/index.do"}
+    if not use_curl:
+        try:
+            with opener.open(urllib.request.Request(url, data=body, headers=head), timeout=timeout) as r:
+                return r.read(20_000_000)
+        except urllib.error.URLError as e:
+            if "CERTIFICATE_VERIFY_FAILED" not in str(e) or not shutil.which("curl"):
+                raise
+            print("Python의 인증서 확인이 안 되어 curl로 수집합니다.")
+            use_curl = True
+    return curl_request(url, body, head, timeout)
+
+
+def curl_request(url, body, head, timeout):
+    global curl_jar
+    if curl_jar is None:
+        curl_jar = tempfile.TemporaryDirectory()
+    cookies = str(Path(curl_jar.name) / "cookies.txt")
+    cmd = ["curl", "-sS", "-f", "-L", "-m", str(timeout), "-b", cookies, "-c", cookies]
+    for k, v in head.items():
+        cmd += ["-H", f"{k}: {v}"]
+    if body is not None:
+        cmd += ["--data-binary", "@-"]
+    p = subprocess.run(cmd + [url], input=body or b"", capture_output=True)
+    if p.returncode:
+        raise OSError("curl: " + p.stderr.decode("utf-8", errors="replace").strip())
+    return p.stdout
+
+
 def fetch(path, data=None):
-    url = BASE + path
     body = urllib.parse.urlencode(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, headers={"User-Agent": UA, "Referer": BASE + "/out/index.do"})
-    with opener.open(req, timeout=30) as r:
-        return r.read().decode("utf-8", errors="replace")
+    return request(path, body, 30).decode("utf-8", errors="replace")
 
 
 def text_of(fragment):
@@ -71,9 +109,7 @@ def fetch_file(name, server, folder, csrf):
     for path in ("/Download.do", "/out/Download.do"):
         time.sleep(2)
         try:
-            req = urllib.request.Request(BASE + path, data=data, headers={"User-Agent": UA, "Referer": BASE + "/out/index.do"})
-            with opener.open(req, timeout=60) as r:
-                b = r.read(20_000_000)
+            b = request(path, data, 60)
         except Exception as e:
             print(f"첨부 요청 실패 {path} {server}: {e}", file=sys.stderr)
             continue
