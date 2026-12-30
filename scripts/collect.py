@@ -69,37 +69,14 @@ def edition_of(page):
 
 
 def fetch_edition(item, csrf):
-    """요청한 판의 화면을 받는다. 현행판이 뜨면 시행 예정판을 여는 방식을 차례로 시도한다."""
+    """요청한 판의 화면을 받는다. 시행 전 규정은 「시행예정규정보기」 버튼과 같은 값(oldyn)을 더해야 새 판이 뜬다."""
     base = {"bookid": item["id"], "noformyn": "N", "_csrf": csrf}
     page = fetch("/out/regulation/regulationViewPop.do", base)
-    if edition_of(page) in ("", item["id"]):
-        return page
-    if wants_full(item):
-        dbg = page  # 화면 동작 분석용(스크립트 포함)
-        for src in [u for u in re.findall(r'<script[^>]+src="(/[^"]+)"', page) if not re.search(r"jquery|extjs|webjars|\.min\.", u, re.I)][:6]:
-            time.sleep(1)
-            try:
-                dbg += f"\n<!-- {src} -->\n" + fetch(src)
-            except Exception as e:
-                print(f"스크립트 확인 실패 {src}: {e}", file=sys.stderr)
-        write_gz(FULL / f'current_{item["id"]}.html.gz', dbg)
-    rev = re.search(r"goRegulationView\('" + item["id"] + r"','(\w+)',\s*'([^']*)'\)", page)
-    rev = rev.group(2) if rev else ""
-    for path, extra in (
-        ("/out/regulation/regulationViewPop.do", {"revtxt": rev, "gbnid": "", "mtype": "", "searchForm": "", "Menucd": ""}),
-        ("/out/regulation/regulationViewPop.do", {"noformyn": "Y"}),
-        ("/out/regulation/regulationViewPop.do", {"gbnid": "H", "mtype": "his"}),
-        ("/out/regulation/regulationView.do", {}),
-    ):
+    if edition_of(page) not in ("", item["id"]):
         time.sleep(2)
-        try:
-            other = fetch(path, {**base, **extra})
-        except Exception as e:
-            print(f"시행 예정판 시도 실패 {path} {extra}: {e}", file=sys.stderr)
-            continue
-        if edition_of(other) == item["id"]:
-            print(f"시행 예정판 열림: {path} {extra}")
-            return other
+        page = fetch("/out/regulation/regulationViewPop.do", {**base, "oldyn": "N"})
+        if edition_of(page) != item["id"]:
+            print(f'시행 예정판을 열지 못함: {item["title"]} (표시된 판 {edition_of(page)})', file=sys.stderr)
     return page
 
 
@@ -177,6 +154,11 @@ def recent_detail(item, csrf):
     shown = edition_of(page) in ("", item["id"])
     if wants_full(item) and shown:
         save_full(item, page)
+        time.sleep(2)
+        try:  # 「개정조문」 화면(바뀐 조문 확인용)
+            write_gz(FULL / f'rev_{item["id"]}.html.gz', fetch("/out/regulation/revJoPop.do", {"bookid": item["id"], "_csrf": csrf}))
+        except Exception as e:
+            print(f'개정조문 화면 실패 {item["title"]}: {e}', file=sys.stderr)
     hist = []
     for kind, d, no in re.findall(r"(?:제\d+차\s*)?(일부개정|전부개정|개정|제정)\s*(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.)\s*[^<\d]*?(제\s*\d+\s*호)", page):
         entry = {"type": kind, "date": norm_date(d), "no": re.sub(r"\s+", "", no)}
