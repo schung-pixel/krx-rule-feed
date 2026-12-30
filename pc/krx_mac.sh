@@ -32,6 +32,13 @@ install_gh() {  # GitHub 로그인용 공식 도구를 수집기 폴더 안에�
   rm -rf "$tmp"
 }
 
+setup_certs() {  # python.org판 Python은 인증서 목록이 비어 있어 맥의 목록을 모아 넘겨준다(인증서 검증은 그대로 한다)
+  local pem="$BASE/cacert.pem"
+  { cat /etc/ssl/cert.pem
+    security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain; } > "$pem" 2>/dev/null
+  if grep -q "BEGIN CERTIFICATE" "$pem"; then export SSL_CERT_FILE="$pem"; fi
+}
+
 main() {
   local gh out n
   printf '\nKRX 법무포털 수집을 시작합니다.\n\n'
@@ -67,6 +74,7 @@ main() {
   git -C "$REPO" config user.email "schung-pixel@users.noreply.github.com"
   git -C "$REPO" config --replace-all credential.helper ""
   git -C "$REPO" config --add credential.helper "!'$gh' auth git-credential"
+  [ "$(uname)" = Darwin ] && setup_certs
   echo "  첨부 파일까지 받느라 몇 분 걸릴 수 있습니다."
   PYTHONDONTWRITEBYTECODE=1 python3 -X utf8 "$REPO/scripts/collect.py" 2>&1 | sed 's/^/  /'
   [ "${PIPESTATUS[0]}" -eq 0 ] || die "법무포털 수집에 실패했습니다. 위 메시지를 그대로 알려 주세요."
