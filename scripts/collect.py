@@ -48,7 +48,7 @@ def text_of(fragment):
 def wants_full(item):
     """앱 원문을 교체하는 데 쓰는 규정만 화면 전체를 보관한다."""
     t = item["title"]
-    return item["kind"] == "recent" and ("코스닥" in t or any(k in t for k in ("전문평가", "전문가회의", "기술성장기업", "중복상장", "상장적격성")))
+    return item["kind"] == "recent" and ("코스닥" in t or any(k in t for k in ("전문평가", "전문가회의", "기술성장기업", "중복상장", "상장적격성", "시장감시규정")))
 
 
 def full_path(item):
@@ -256,13 +256,70 @@ def recent_detail(item, csrf):
     return out
 
 
+# 첫 화면의 최근개정 목록에 없어도 원문을 받아 둘 규정(앱에 새로 넣을 원문)
+WATCH = ["시장감시규정"]
+
+
+def find_rule(title, page):
+    """화면에서 이름이 정확히 같은 규정의 내부 번호를 찾는다."""
+    name = r"\s*".join(map(re.escape, title.replace(" ", "")))
+    for pat in (r"""\(\s*['"](\d{6,})['"][^)]*\)[^<>]*>\s*(?:<[^>]+>\s*)*""" + name + r"\s*<",
+                r"""['"]?(?:bookid|id|key)['"]?\s*[:=]\s*['"]?(\d{6,})['"]?[^{}<>]{0,300}?['">]\s*""" + name + r"""\s*['"<]"""):
+        m = re.search(pat, page, re.I)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def collect_watch(index_page, csrf):
+    """WATCH 규정의 원문을 한 번 받아 둔다. 첫 화면과 거기서 이어지는 목록 화면(최대 8곳)에서 번호를 찾고,
+    못 찾으면 첫 화면 사본을 남겨 다음에 경로를 고칠 수 있게 한다. 받은 뒤의 개정은 최근개정 목록으로 수집한다."""
+    path = ROOT / "data" / "watch.json"
+    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    today = datetime.now(KST).date()
+    todo = [t for t in WATCH if not state.get(t, {}).get("id")
+            and (today - datetime.fromisoformat(state.get(t, {}).get("tried", "2000-01-01")).date()).days >= 7]
+    if not todo:
+        return
+    pages, seen = [("/out/index.do", index_page)], {"/out/index.do"}
+    links = [u for u in re.findall(r"""['"]((?:/out|/web)/[A-Za-z0-9_/]+\.do)['"?]""", index_page)
+             if not re.search(r"ViewPop|Download|login|logout|print|excel|save|delete|update|insert|regist|modify|proc", u, re.I)]
+    for u in dict.fromkeys(links):
+        if u in seen or len(pages) > 8:
+            continue
+        seen.add(u); time.sleep(2)
+        try:
+            pages.append((u, fetch(u, {"_csrf": csrf})))
+        except Exception as e:
+            print(f"목록 화면 실패 {u}: {e}", file=sys.stderr)
+    for title in todo:
+        rec = {"tried": today.isoformat(), "paths": [u for u, _ in pages]}
+        for u, page in pages:
+            bid = find_rule(title, page)
+            if not bid:
+                continue
+            time.sleep(2)
+            item = {"kind": "recent", "id": bid, "title": title, "date": today.isoformat()}
+            save_full(item, fetch("/out/regulation/regulationViewPop.do", {"bookid": bid, "noformyn": "N", "_csrf": csrf}))
+            if full_path(item).exists():
+                rec.update(id=bid, found=u, file=full_path(item).name)
+                break
+        if "id" not in rec:
+            for n, (u, page) in enumerate(pages):
+                write_gz(FULL / f"nav_{n}.html.gz", f"<!-- {u} -->\n" + page)
+            print(f"{title}의 번호를 찾지 못해 목록 화면 사본을 남김", file=sys.stderr)
+        state[title] = rec
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
 def main():
     now = datetime.now(KST).isoformat(timespec="seconds")
     store = json.loads(DATA.read_text(encoding="utf-8")) if DATA.exists() else {"source": BASE + "/out/index.do", "items": []}
     before = json.dumps(store["items"], ensure_ascii=False, sort_keys=True)
     known = {(i["kind"], i["id"]): i for i in store["items"]}
 
-    csrf, recent, notice = parse_index(fetch("/out/index.do"))
+    index_page = fetch("/out/index.do")
+    csrf, recent, notice = parse_index(index_page)
     if not recent and not notice:
         print("목록을 찾지 못했습니다. 법무포털 화면 구조가 바뀌었을 수 있습니다.", file=sys.stderr)
         sys.exit(1)
@@ -293,6 +350,11 @@ def main():
             budget = save_files(known[(item["kind"], item["id"])], csrf, budget)
         except Exception as e:
             print(f'첨부 수집 실패 {item["title"]}: {e}', file=sys.stderr)
+
+    try:
+        collect_watch(index_page, csrf)
+    except Exception as e:
+        print(f"추가 규정 수집 실패: {e}", file=sys.stderr)
 
     items = sorted(known.values(), key=lambda i: (i.get("date", ""), i["id"]), reverse=True)
     store["items"] = items
